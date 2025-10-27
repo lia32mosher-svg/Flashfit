@@ -2,16 +2,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Linking from 'expo-linking';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-    Alert,
-    Modal,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 
@@ -21,6 +22,8 @@ const COLORS = {
   text: '#ffffff',
   accent: '#FFD600',
   sub: '#94a3b8',
+  danger: '#f87171',
+  success: '#4ADE80',
 };
 
 type Friend = { username: string; streak: number };
@@ -37,12 +40,18 @@ export default function FriendsScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [myUsername, setMyUsername] = useState('');
 
+  // Friend detail modal
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [selected, setSelected] = useState<Friend | null>(null);
+
+  // Load saved data + handle deep links
   useEffect(() => {
     (async () => {
       const f = await AsyncStorage.getItem('ff_friends');
       const r = await AsyncStorage.getItem('ff_requests');
       const rec = await AsyncStorage.getItem('ff_recommended');
       const n = await AsyncStorage.getItem('ff_username');
+
       if (f) setFriends(JSON.parse(f));
       if (r) setRequests(JSON.parse(r));
       if (n) setMyUsername(n);
@@ -68,6 +77,12 @@ export default function FriendsScreen() {
     return () => sub.remove();
   }, []);
 
+  // Leaderboard: sort friends by streak desc (memoized)
+  const sortedFriends = useMemo(
+    () => [...friends].sort((a, b) => b.streak - a.streak),
+    [friends]
+  );
+
   function randomStreak() {
     return Math.floor(Math.random() * 45) + 1;
   }
@@ -91,7 +106,12 @@ export default function FriendsScreen() {
     setNewFriend('');
   }
   function removeFriend(name: string) {
-    saveFriends(friends.filter((f) => f.username !== name));
+    const updated = friends.filter((f) => f.username !== name);
+    saveFriends(updated);
+    if (selected?.username === name) {
+      setDetailOpen(false);
+      setSelected(null);
+    }
   }
 
   function acceptRequest(req: FriendRequest) {
@@ -146,10 +166,35 @@ export default function FriendsScreen() {
     if (data) Linking.openURL(data);
   }
 
+  async function shareInvite() {
+    const link = getInviteLink();
+    if (!link) {
+      Alert.alert('Set a display name first', 'Go to the Profile tab and save your name.');
+      return;
+    }
+    try {
+      await Share.share({
+        message: `Add me on FlashFit: ${link}`,
+      });
+    } catch (e) {
+      Alert.alert('Could not share link', 'Please try again.');
+    }
+  }
+
+  function openFriendDetail(f: Friend) {
+    setSelected(f);
+    setDetailOpen(true);
+  }
+
+  function nudgeFriend(name: string) {
+    Alert.alert('💬 Nudge sent', `${name} will get a nudge soon (mock for now).`);
+  }
+
   return (
     <ScrollView style={styles.screen}>
       <Text style={styles.header}>Friends</Text>
 
+      {/* Add friend manually */}
       <View style={styles.inputRow}>
         <TextInput
           style={styles.input}
@@ -164,25 +209,24 @@ export default function FriendsScreen() {
         </Pressable>
       </View>
 
+      {/* Leaderboard */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Your Friends</Text>
-        {friends.length === 0 ? (
+        <Text style={styles.sectionTitle}>Your Friends (Top Streaks)</Text>
+        {sortedFriends.length === 0 ? (
           <Text style={styles.empty}>You have no friends yet</Text>
         ) : (
-          friends.map((f) => (
-            <View key={f.username} style={styles.friendRow}>
-              <Text style={styles.friendName}>{f.username}</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-                <Text style={styles.streak}>{f.streak}🔥</Text>
-                <Pressable onPress={() => removeFriend(f.username)}>
-                  <Text style={styles.removeText}>✕</Text>
-                </Pressable>
-              </View>
-            </View>
+          sortedFriends.map((f, i) => (
+            <Pressable key={f.username} onPress={() => openFriendDetail(f)} style={styles.friendRow}>
+              <Text style={styles.friendName}>
+                {i + 1}. {f.username}
+              </Text>
+              <Text style={styles.streak}>{f.streak}🔥</Text>
+            </Pressable>
           ))
         )}
       </View>
 
+      {/* Friend Requests */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Friend Requests</Text>
         {requests.length === 0 ? (
@@ -204,6 +248,7 @@ export default function FriendsScreen() {
         )}
       </View>
 
+      {/* Recommended */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Recommended Friends</Text>
         {recommended.length === 0 ? (
@@ -220,10 +265,14 @@ export default function FriendsScreen() {
         )}
       </View>
 
+      {/* Invite / Scan */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Invite Friends</Text>
         <Pressable style={styles.inviteBtn} onPress={() => setInviteModal(true)}>
           <Text style={styles.inviteText}>Generate QR / Link</Text>
+        </Pressable>
+        <Pressable style={styles.inviteBtn} onPress={shareInvite}>
+          <Text style={styles.inviteText}>Share Invite Link</Text>
         </Pressable>
         <Pressable style={styles.inviteBtn} onPress={openScanner}>
           <Text style={styles.inviteText}>Scan QR to Add Friend</Text>
@@ -271,6 +320,39 @@ export default function FriendsScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Friend Detail Modal */}
+      <Modal visible={detailOpen} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.detailCard}>
+            {selected ? (
+              <>
+                <Text style={styles.detailTitle}>{selected.username}</Text>
+                <Text style={styles.detailStreak}>{selected.streak} day streak 🔥</Text>
+
+                <View style={{ gap: 10, marginTop: 10, width: '100%' }}>
+                  <Pressable style={[styles.inviteBtn, { backgroundColor: COLORS.success }]} onPress={() => nudgeFriend(selected.username)}>
+                    <Text style={[styles.inviteText, { color: '#0b0f19' }]}>Nudge</Text>
+                  </Pressable>
+                  <Pressable style={[styles.inviteBtn, { backgroundColor: COLORS.danger }]} onPress={() => removeFriend(selected.username)}>
+                    <Text style={[styles.inviteText, { color: '#0b0f19' }]}>Remove Friend</Text>
+                  </Pressable>
+                  <Pressable style={styles.closeBtn} onPress={() => setDetailOpen(false)}>
+                    <Text style={styles.closeText}>Close</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={styles.modalTitle}>Friend</Text>
+                <Pressable style={styles.closeBtn} onPress={() => setDetailOpen(false)}>
+                  <Text style={styles.closeText}>Close</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -310,7 +392,7 @@ const styles = StyleSheet.create({
   friendName: { color: COLORS.text, fontSize: 16 },
   streak: { color: COLORS.accent, fontWeight: '800', fontSize: 16 },
   removeText: { color: COLORS.accent, fontSize: 16 },
-  acceptText: { color: '#4ADE80', fontSize: 16, fontWeight: '700' },
+  acceptText: { color: COLORS.success, fontSize: 16, fontWeight: '700' },
   addText: { color: COLORS.accent, fontSize: 16, fontWeight: '700' },
   empty: { color: COLORS.sub, textAlign: 'center', paddingVertical: 8 },
 
@@ -339,11 +421,23 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 20, fontWeight: '800', marginBottom: 14 },
   modalLink: { color: '#111', fontSize: 12, marginTop: 14, textAlign: 'center' },
   closeBtn: {
-    marginTop: 16,
+    marginTop: 6,
     paddingVertical: 10,
     paddingHorizontal: 20,
     backgroundColor: '#FFD600',
     borderRadius: 8,
+    alignSelf: 'center',
   },
   closeText: { fontWeight: '800', color: '#000' },
+
+  detailCard: {
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    padding: 20,
+    alignItems: 'center',
+    width: '85%',
+  },
+  detailTitle: { fontSize: 22, fontWeight: '900', marginBottom: 6 },
+  detailStreak: { fontSize: 16, color: '#111', marginBottom: 8 },
 });
+
